@@ -110,7 +110,7 @@ jobs:
           df -h /
 
       - name: Confini comunali
-        run: curl -sSfL --retry 5 -o /home/runner/comuni.geojson https://raw.githubusercontent.com/addisfederico-web/istat-portale/main/dati/confini/comuni.geojson
+        run: curl -sSfL --retry 5 -o /home/runner/comuni.geojson https://raw.githubusercontent.com/freidrichs-web/istat-portale/main/dati/confini/comuni.geojson
 
       - name: Elabora
         run: python edifici.py prepara --gpkg /home/runner/dbsm.gpkg --confini /home/runner/comuni.geojson --uscita /home/runner/lavoro
