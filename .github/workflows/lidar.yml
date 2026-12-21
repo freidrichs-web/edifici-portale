@@ -158,7 +158,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install -q requests numpy shapely pyproj pyogrio rasterio
+      - run: pip install -q requests numpy shapely pyproj pyogrio rasterio tifffile imagecodecs
       - uses: actions/download-artifact@v5
         with:
           name: piano

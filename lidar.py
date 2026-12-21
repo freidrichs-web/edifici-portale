@@ -317,6 +317,67 @@ def descrivi_file(percorso: str) -> str:
         return f"non apribile ({e})"
 
 
+def leggi_raster(percorso: str, tavola: dict):
+    """(valori float32 con NaN, trasformazione, forma, limiti) di un DSM/DTM del portale.
+
+    Prima con rasterio (GeoTIFF normale). Se GDAL non lo apre, si riconosce il formato dai primi byte e si
+    converte: TIFF con compressioni o strutture che GDAL non gestisce (letto con tifffile + imagecodecs),
+    griglia ASCII ESRI, zip annidato. La georeferenziazione, se il file non la porta, viene dai vertici del
+    riquadro nel grigliato del portale (x1, y1 in alto a sinistra, x3, y3 in basso a destra, EPSG:4326)."""
+    import rasterio
+    from rasterio.transform import from_bounds
+    try:
+        with rasterio.open(percorso) as a:
+            valori = a.read(1, masked=True).astype("float32").filled(np.nan)
+            if a.crs is not None and not a.transform.is_identity:
+                return valori, a.transform, a.shape, a.bounds
+        # aperto da GDAL ma senza georeferenziazione: si usano i vertici del riquadro
+        valori[valori < -1000] = np.nan
+        x1, y1, x3, y3 = (float(tavola[c]) for c in ("x1", "y1", "x3", "y3"))
+        print(f"  {os.path.basename(percorso)}: senza georeferenziazione, uso i vertici del riquadro", flush=True)
+        return (valori, from_bounds(x1, y3, x3, y1, valori.shape[1], valori.shape[0]), valori.shape,
+                rasterio.coords.BoundingBox(x1, y3, x3, y1))
+    except rasterio.errors.RasterioError as errore_gdal:
+        with open(percorso, "rb") as fh:
+            testa = fh.read(64)
+        valori, nodata = None, None
+        if testa[:4] in (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"):
+            import tifffile
+            with tifffile.TiffFile(percorso) as tf:
+                pagina = tf.pages[0]
+                valori = pagina.asarray()
+                nd = pagina.tags.get("GDAL_NODATA")
+                nodata = float(str(nd.value).strip("\x00 ")) if nd else None
+        elif testa.lstrip().lower().startswith(b"ncols"):
+            righe = open(percorso, encoding="ascii", errors="replace").read().split("\n")
+            intest = {}
+            for r in righe[:6]:
+                parti = r.split()
+                if len(parti) == 2 and parti[0].isalpha():
+                    intest[parti[0].lower()] = float(parti[1])
+            valori = np.loadtxt(righe[len(intest):], dtype="float32", ndmin=2)
+            nodata = intest.get("nodata_value")
+        elif testa[:2] == b"PK":
+            with zipfile.ZipFile(percorso) as zz:
+                interni = [n for n in zz.namelist() if n.lower().endswith((".tif", ".tiff", ".asc"))]
+                if interni:
+                    estratto = zz.extract(interni[0], percorso + "_zip")
+                    return leggi_raster(estratto, tavola)
+        if valori is None:
+            raise RuntimeError(f"formato non riconosciuto ({descrivi_file(percorso)}): {errore_gdal}")
+        valori = np.asarray(valori, dtype="float32")
+        if valori.ndim == 3:
+            valori = valori[..., 0] if valori.shape[-1] < valori.shape[0] else valori[0]
+        if nodata is not None:
+            valori[valori == nodata] = np.nan
+        valori[valori < -1000] = np.nan  # valori di "nessun dato" tipici (-9999, -32767, -3.4e38)
+        x1, y1, x3, y3 = (float(tavola[c]) for c in ("x1", "y1", "x3", "y3"))
+        trasf = from_bounds(x1, y3, x3, y1, valori.shape[1], valori.shape[0])
+        print(f"  {os.path.basename(percorso)}: convertito da {testa[:4]!r} ({valori.shape[1]}x{valori.shape[0]})",
+              flush=True)
+        return valori, trasf, valori.shape, rasterio.coords.BoundingBox(x1, y3, x3, y1)
+
+
 def elabora_blocco(chiave: str, tavole: list[dict], cartella: str):
     import rasterio
     import shapely
@@ -384,11 +445,9 @@ def elabora_blocco(chiave: str, tavole: list[dict], cartella: str):
         if "dsm" not in f or "dtm" not in f:
             continue
         try:
-            with rasterio.open(f["dsm"]) as a, rasterio.open(f["dtm"]) as b:
-                dsm = a.read(1, masked=True).filled(np.nan).astype("float32")
-                dtm = b.read(1, masked=True).filled(np.nan).astype("float32")
-                trasf, forma, limiti = a.transform, a.shape, a.bounds
-        except rasterio.errors.RasterioError as e:
+            dsm, trasf, forma, limiti = leggi_raster(f["dsm"], t)
+            dtm = leggi_raster(f["dtm"], t)[0]
+        except Exception as e:  # noqa: BLE001
             # file consegnato dal portale ma non leggibile (succede con alcuni DSM del Friuli Venezia Giulia):
             # si salta il riquadro, gli edifici che ci stanno restano con l'altezza della fonte europea
             illeggibili.append(f"{t['regione']} {t['tavola']}: {descrivi_file(f['dsm'])} / {descrivi_file(f['dtm'])}")
