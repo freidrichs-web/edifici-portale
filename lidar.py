@@ -303,6 +303,20 @@ def statistiche(valori_ndsm, valori_dtm, attesi, pendenze=None, esposizioni=None
             "presente": "si" if alto >= 0.5 else "no"}
 
 
+# riquadri saltati perché il file del portale non si apre, per blocco (scritti in lidar_parte_K.illeggibili.txt)
+ILLEGGIBILI: dict[str, list[str]] = {}
+
+
+def descrivi_file(percorso: str) -> str:
+    """Dimensione e primi byte di un file, per capire cosa ha consegnato il portale al posto del GeoTIFF."""
+    try:
+        with open(percorso, "rb") as f:
+            testa = f.read(16)
+        return f"{os.path.getsize(percorso)} byte, inizio {testa!r}"
+    except OSError as e:
+        return f"non apribile ({e})"
+
+
 def elabora_blocco(chiave: str, tavole: list[dict], cartella: str):
     import rasterio
     import shapely
@@ -359,6 +373,7 @@ def elabora_blocco(chiave: str, tavole: list[dict], cartella: str):
         for trovati in ex.map(lotto, lavori):
             for tav, prodotto, percorso in trovati:
                 file.setdefault(tav, {})[prodotto] = percorso
+    illeggibili = ILLEGGIBILI.setdefault(chiave, [])
     pixel = defaultdict(list)
     pixel_dtm = defaultdict(list)
     pixel_pend, pixel_espo = defaultdict(list), defaultdict(list)
@@ -368,13 +383,23 @@ def elabora_blocco(chiave: str, tavole: list[dict], cartella: str):
         f = file.get(t["tavola"], {})
         if "dsm" not in f or "dtm" not in f:
             continue
-        with rasterio.open(f["dsm"]) as a, rasterio.open(f["dtm"]) as b:
-            dsm = a.read(1, masked=True).filled(np.nan).astype("float32")
-            dtm = b.read(1, masked=True).filled(np.nan).astype("float32")
-            if dsm.shape != dtm.shape:
-                continue
-            trasf, forma, limiti = a.transform, a.shape, a.bounds
-            px_m2 = abs(trasf.a) * 111320 * math.cos(math.radians(float(t["y3"]))) * abs(trasf.e) * 110574
+        try:
+            with rasterio.open(f["dsm"]) as a, rasterio.open(f["dtm"]) as b:
+                dsm = a.read(1, masked=True).filled(np.nan).astype("float32")
+                dtm = b.read(1, masked=True).filled(np.nan).astype("float32")
+                trasf, forma, limiti = a.transform, a.shape, a.bounds
+        except rasterio.errors.RasterioError as e:
+            # file consegnato dal portale ma non leggibile (succede con alcuni DSM del Friuli Venezia Giulia):
+            # si salta il riquadro, gli edifici che ci stanno restano con l'altezza della fonte europea
+            illeggibili.append(f"{t['regione']} {t['tavola']}: {descrivi_file(f['dsm'])} / {descrivi_file(f['dtm'])}")
+            print(f"  riquadro {t['tavola']} ({t['regione']}) non leggibile, saltato: {e}", flush=True)
+            for p in f.values():
+                if os.path.exists(p):
+                    os.remove(p)
+            continue
+        if dsm.shape != dtm.shape:
+            continue
+        px_m2 = abs(trasf.a) * 111320 * math.cos(math.radians(float(t["y3"]))) * abs(trasf.e) * 110574
         terreno_nel_mosaico(mosaico, bx, by, dtm, limiti)
         idx = albero.query(shapely.box(*limiti))
         if len(idx) == 0:
@@ -435,12 +460,17 @@ def parte(k: int) -> int:
              "presente", "tetto", "pendenza_tetto_gradi", "esposizione_tetto_gradi", "quota_tetto_sud",
              "risoluzione_m", "data_rilievo", "blocco"]
     fatti = set(open(fatti_p).read().split()) if os.path.exists(fatti_p) else set()
+    # blocchi elaborati con successo che non danno edifici (es. tutti i riquadri illeggibili o edifici fuori dal
+    # rilievo): non vanno rifatti a ogni esecuzione
+    vuoti_p = f"lavoro/lidar_parte_{k:03d}.vuoti.txt"
+    vuoti = set(open(vuoti_p).read().split()) if os.path.exists(vuoti_p) else set()
+    illeggibili_p = f"lavoro/lidar_parte_{k:03d}.illeggibili.txt"
     if os.path.exists(uscita):
         with open(uscita, encoding="utf-8") as f:
             con_righe = {r.get("blocco") for r in csv.DictReader(f)}
         # blocchi segnati come fatti senza edifici ma con impronte: il portale non aveva risposto (versione
-        # precedente dello script), si rifanno
-        sospetti = [c for c in fatti if c not in con_righe]
+        # precedente dello script), si rifanno una volta
+        sospetti = [c for c in fatti if c not in con_righe and c not in vuoti]
         da_rifare = set()
         for c in sospetti:
             bx, by = (int(v) / 10 for v in c.split("_"))
@@ -479,6 +509,12 @@ def parte(k: int) -> int:
                 w.writerow({**r, "blocco": chiave})
         with open(fatti_p, "a") as ff:
             ff.write(chiave + "\n")
+        if not righe:
+            with open(vuoti_p, "a") as ff:
+                ff.write(chiave + "\n")
+        if ILLEGGIBILI.get(chiave):
+            with open(illeggibili_p, "a", encoding="utf-8") as ff:
+                ff.write("".join(f"{chiave} {x}\n" for x in ILLEGGIBILI[chiave]))
         n += len(righe)
         print(f"  blocco {chiave}: {len(b[chiave])} riquadri, {len(righe)} edifici ({time.time() - t0:.0f} s)",
               flush=True)

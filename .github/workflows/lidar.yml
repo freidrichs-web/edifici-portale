@@ -4,9 +4,9 @@ name: Altezze LiDAR (PST Ministero dell'Ambiente)
 # calcola l'altezza di ogni edificio. Il lavoro è diviso in parti; ogni parte salva il risultato nella release
 # "edifici-lidar" e, se il tempo non basta, una nuova esecuzione riprende da dove era arrivata.
 on:
-  # riprende da sola ogni 6 ore finché tutti i blocchi non sono fatti
+  # riprende da sola una volta al giorno; se non resta nessun blocco da fare non avvia le parti
   schedule:
-    - cron: "41 */6 * * *"
+    - cron: "41 1 * * *"
   workflow_dispatch:
     inputs:
       parti:
@@ -36,6 +36,7 @@ jobs:
     outputs:
       parti: ${{ steps.p.outputs.parti }}
       portale: ${{ steps.portale.outputs.portale }}
+      da_fare: ${{ steps.r.outputs.da_fare }}
     steps:
       - uses: actions/checkout@v7
       - run: pip install -q requests numpy
@@ -69,6 +70,23 @@ jobs:
             python lidar.py elenco && python lidar.py piano --parti ${{ inputs.parti || '60' }}
             gh release upload "$RELEASE" lavoro/parti.json lavoro/tavole_pst.csv --clobber
           fi
+      - id: r
+        name: Blocchi ancora da fare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/fatti
+          gh release download "$RELEASE" -p "lidar_parte_*.blocchi.txt" -D /tmp/fatti 2>/dev/null || true
+          n=$(python3 -c "
+          import glob, json
+          fatti = set()
+          for f in glob.glob('/tmp/fatti/*.blocchi.txt'):
+              fatti |= set(open(f).read().split())
+          print(sum(1 for p in json.load(open('lavoro/parti.json')) for c in p if c not in fatti))")
+          echo "Blocchi ancora da fare: $n"
+          # forzato con l'avvio manuale (rifà anche i blocchi senza risultati ma con edifici)
+          [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "$n" = "0" ] && n=manuale
+          echo "da_fare=$n" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v5
         with:
           name: piano
@@ -124,7 +142,7 @@ jobs:
   parte:
     needs: [piano, impronte]
     # se il portale non risponde non si avviano le parti (riprova alla prossima esecuzione programmata)
-    if: needs.piano.outputs.portale == 'ok'
+    if: needs.piano.outputs.portale == 'ok' && needs.piano.outputs.da_fare != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
@@ -148,7 +166,7 @@ jobs:
       - name: Riprendi da un'esecuzione precedente
         run: |
           n=$(printf %03d ${{ matrix.k }})
-          for f in "lidar_parte_$n.csv.gz" "lidar_parte_$n.blocchi.txt" "impronte_$n.fgb" "terreno_parte_$n.tar"; do
+          for f in "lidar_parte_$n.csv.gz" "lidar_parte_$n.blocchi.txt" "lidar_parte_$n.vuoti.txt" "lidar_parte_$n.illeggibili.txt" "impronte_$n.fgb" "terreno_parte_$n.tar"; do
             id=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$RELEASE" -q ".assets[]|select(.name==\"$f\")|.id")
             if [ -n "$id" ]; then gh api -H "Accept: application/octet-stream" "repos/${GITHUB_REPOSITORY}/releases/assets/$id" > "lavoro/$f"; fi
           done
@@ -168,8 +186,14 @@ jobs:
           [ -f "lavoro/lidar_parte_$n.csv" ] || exit 0
           gzip -kf "lavoro/lidar_parte_$n.csv"
           gh release view "$RELEASE" >/dev/null 2>&1 || gh release create "$RELEASE" --title "Edifici: altezze LiDAR" \
-            --notes "Altezze degli edifici dal LiDAR del Piano Straordinario di Telerilevamento Ambientale (Ministero dell'Ambiente e della Sicurezza Energetica, CC BY 4.0), una parte per file."
-          gh release upload "$RELEASE" "lavoro/lidar_parte_$n.csv.gz" "lavoro/lidar_parte_$n.blocchi.txt" --clobber
+            --notes "Altezze degli edifici dal LiDAR del Piano Straordinario di Telerilevamento Ambientale (Ministero dell'Ambiente e della Sicurezza Energetica, CC BY 4.0), una parte per file." || true
+          extra=""
+          for f in "lavoro/lidar_parte_$n.vuoti.txt" "lavoro/lidar_parte_$n.illeggibili.txt"; do [ -f "$f" ] && extra="$extra $f"; done
+          # l'API di GitHub a volte va in timeout: si riprova prima di dare errore
+          for i in 1 2 3; do
+            gh release upload "$RELEASE" "lavoro/lidar_parte_$n.csv.gz" "lavoro/lidar_parte_$n.blocchi.txt" $extra --clobber && break
+            [ $i = 3 ] && exit 1; sleep 30
+          done
           # terreno LiDAR a ~5 m dei blocchi elaborati (per i tasselli del terreno 3D)
           if ls lavoro/terreno/*.tif >/dev/null 2>&1; then
             tar -cf "lavoro/terreno_parte_$n.tar" -C lavoro terreno
