@@ -113,18 +113,42 @@ def attendi(sessione: str, massimo=1800) -> list[str]:
     return []
 
 
-def scarica(url: str, cartella: str) -> str | None:
+def scarica(url: str, cartella: str, tentativi: int = 6) -> str | None:
+    """Scarica un file del portale. Se la connessione si interrompe a metà (succede con i file grandi),
+    riprende dal punto in cui si era fermata con una richiesta Range invece di ricominciare da capo."""
     os.makedirs(cartella, exist_ok=True)
-    with s.get(url, stream=True, timeout=(30, 600)) as r:
-        if r.status_code != 200:
-            print(f"  {url}: HTTP {r.status_code}")
-            return None
-        cd = r.headers.get("content-disposition", "")
-        nome = cd.split("filename=")[-1].strip('"; ') if "filename=" in cd else url.rsplit("/", 1)[-1]
-        percorso = os.path.join(cartella, nome)
-        with open(percorso, "wb") as f:
-            for parte in r.iter_content(1 << 20):
-                f.write(parte)
+    percorso, atteso, scritti = None, None, 0
+    for tentativo in range(tentativi):
+        intest = {"Range": f"bytes={scritti}-"} if scritti else {}
+        try:
+            with s.get(url, stream=True, timeout=(30, 600), headers=intest) as r:
+                if r.status_code not in (200, 206):
+                    print(f"  {url}: HTTP {r.status_code}")
+                    if r.status_code in (404, 410):
+                        return None
+                    raise requests.ConnectionError(f"HTTP {r.status_code}")
+                if percorso is None:
+                    cd = r.headers.get("content-disposition", "")
+                    nome = cd.split("filename=")[-1].strip('"; ') if "filename=" in cd else url.rsplit("/", 1)[-1]
+                    percorso = os.path.join(cartella, nome)
+                if r.status_code == 200:  # il server non accetta Range (o primo tentativo): si riparte da zero
+                    scritti = 0
+                    atteso = int(r.headers["content-length"]) if r.headers.get("content-length") else None
+                elif atteso is None and "/" in r.headers.get("content-range", ""):
+                    totale = r.headers["content-range"].rsplit("/", 1)[1]
+                    atteso = int(totale) if totale.isdigit() else None
+                with open(percorso, "ab" if scritti else "wb") as f:
+                    for parte in r.iter_content(1 << 20):
+                        f.write(parte)
+                        scritti += len(parte)
+            if atteso is None or scritti >= atteso:
+                break
+            raise requests.exceptions.ChunkedEncodingError(f"{scritti} di {atteso} byte")
+        except (requests.exceptions.ChunkedEncodingError, requests.ConnectionError, requests.Timeout) as e:
+            if tentativo == tentativi - 1:
+                raise
+            print(f"  download interrotto ({scritti} byte): {str(e)[:120]}; riprendo", flush=True)
+            time.sleep(15 * (tentativo + 1))
     s.post(url.rsplit("/file/", 1)[0] + "/ack", timeout=30)
     return percorso
 
