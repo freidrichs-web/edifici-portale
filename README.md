@@ -19,14 +19,13 @@ Prove su casi costruiti a mano: `python test/test_esposizione.py`. Per esempio, 
 
 Tutti gli edifici italiani (circa 26 milioni) dall'EU Digital Building Stock Model R2025 del JRC, che riunisce impronte catastali, OpenStreetMap e Microsoft Buildings. Per ogni edificio l'altezza è la prima disponibile tra:
 
-1. altezza misurata dal LiDAR del Ministero dell'Ambiente (`lidar.py`, circa 9,7 milioni di edifici, rilievi 2008-2014): mediana del tetto, con `gronda`, `colmo` e `tetto` (piano o a falde) a parte;
-2. altezza della cartografia regionale (database topografici raccolti da EUBUCCO, rilievo aerofotogrammetrico);
-3. altezza misurata in OpenStreetMap (`height`);
-4. numero di piani in OpenStreetMap × 3 m;
-5. altezza Microsoft Buildings (solo con confidenza oltre il 90%);
-6. altezza stimata dal DBSM da Urban Atlas o dal GHSL (dati satellitari, minimo circa 2,5 m).
+1. altezza della cartografia regionale (database topografici raccolti da EUBUCCO, rilievo aerofotogrammetrico);
+2. altezza misurata in OpenStreetMap (`height`);
+3. numero di piani in OpenStreetMap × 3 m;
+4. altezza Microsoft Buildings (solo con confidenza oltre il 90%);
+5. altezza stimata dal DBSM da Urban Atlas o dal GHSL (dati satellitari, minimo circa 2,5 m).
 
-La colonna `fonte_altezza` dice quale è stata usata (`lidar`, `catasto`, `osm_altezza`, `osm_piani`, `microsoft`, `dbsm_stima`). Epoca di costruzione (prima del 1980, 1980-1990, …, 2010-2020) e uso (residenziale / non residenziale) sono le stime satellitari del DBSM; `anno_costruzione` è riportato quando la fonte catastale o OpenStreetMap lo indicano.
+La colonna `fonte_altezza` dice quale è stata usata (`catasto`, `osm_altezza`, `osm_piani`, `microsoft`, `dbsm_stima`). Epoca di costruzione (prima del 1980, 1980-1990, …, 2010-2020) e uso (residenziale / non residenziale) sono le stime satellitari del DBSM; `anno_costruzione` è riportato quando la fonte catastale o OpenStreetMap lo indicano.
 
 | File | Contenuto |
 |---|---|
@@ -40,9 +39,13 @@ Workflow `edifici.yml`, avvio manuale (la fonte si aggiorna circa una volta l'an
 
 Fonte: EU Digital Building Stock Model R2025, Joint Research Centre (CC BY 4.0); OpenStreetMap (ODbL).
 
+## Altezze misurate (`lidar.py`, `altezze.py`)
+
+I rilievi LiDAR a 1 m del Ministero dell'Ambiente (PST, 2008-2014, CC BY 4.0) misurano circa 9,7 milioni di edifici. `lidar.py` li legge (release `edifici-lidar`), `altezze.py` e il workflow `altezze.yml` li uniscono alle tessere della release `edifici-pmtiles`: ogni edificio misurato ha in più `mediana`, `gronda` e `colmo` (metri sul terreno) e `tetto` (`piano` o `falde`). `altezza` resta quella delle fonti qui sopra: si usa `mediana` se c'è, altrimenti `altezza`.
+
 ## LiDAR della Regione Sardegna (`lidar_sardegna.py`)
 
-Il rilievo del Ministero copre solo il 18% degli edifici sardi. I rilievi a 1 m della Regione (centri urbani 2013, fascia costiera 2008) coprono quasi tutte le città, con una superficie già ripulita dagli alberi. La release `lidar-sardegna` (`sardegna_lidar.zip`) contiene, riquadro per riquadro, l'altezza degli edifici sul terreno a 1 m e la quota del terreno a 5 m: l'altezza si può così calcolare su qualunque sagoma. Workflow `lidar-sardegna.yml`, avvio manuale.
+Il rilievo del Ministero copre circa un quinto degli edifici sardi. I rilievi a 1 m della Regione (centri urbani 2013, fascia costiera 2008) coprono quasi tutte le città, con una superficie già ripulita dagli alberi. La release `lidar-sardegna` (`sardegna_lidar.zip`) contiene, riquadro per riquadro, l'altezza degli edifici sul terreno a 1 m e la quota del terreno a 5 m: l'altezza si può così calcolare su qualunque sagoma. Workflow `lidar-sardegna.yml`, avvio manuale.
 
 Fonte: Regione Autonoma della Sardegna, Sardegna Geoportale (CC BY 4.0).
 
