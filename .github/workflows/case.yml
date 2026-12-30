@@ -1,0 +1,55 @@
+name: Case del catasto al loro posto
+
+# Avvio manuale, una regione alla volta: servono le case lette in catasto-portale (release fabbricati-<REGIONE>).
+on:
+  workflow_dispatch:
+    inputs:
+      regione:
+        description: "Regione come in catasto-portale (es. SARDEGNA)"
+        required: true
+        default: "SARDEGNA"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: case-${{ github.event.inputs.regione }}
+
+jobs:
+  case:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.event.inputs.regione }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Strumenti
+        run: |
+          python3 -m pip install --break-system-packages numpy shapely pyproj rasterio pmtiles mapbox-vector-tile scipy opencv-python-headless
+          sudo apt-get update -q && sudo apt-get install -y -q build-essential libsqlite3-dev zlib1g-dev >/dev/null
+          git clone -q --depth 1 https://github.com/felt/tippecanoe /tmp/tippecanoe
+          make -s -C /tmp/tippecanoe -j"$(nproc)" && sudo make -s -C /tmp/tippecanoe install
+      - name: Dati
+        run: |
+          b=$(echo "$R" | tr 'A-Z-' 'a-z_'); echo "b=$b" >> "$GITHUB_ENV"; mkdir -p fab lidar
+          # le case: i pezzi letti a mano (.xz) o il file intero letto da GitHub (.gz)
+          gh api "repos/freidrichs-web/catasto-portale/releases/tags/fabbricati-$R" -q '.assets[].name' > nomi.txt
+          grep -E "^fabbricati_.*[.]jsonl[.](xz|gz)$" nomi.txt | while read -r n; do gh release download "fabbricati-$R" -R freidrichs-web/catasto-portale -p "$n" -D fab; done
+          curl -sSfL --retry 5 -o fogli.geojson.gz "https://raw.githubusercontent.com/freidrichs-web/catasto-portale/main/dati/fogli/fogli_$R.geojson.gz"
+          gh release download edifici-pmtiles -p "$b.pmtiles"
+          if gh release download "lidar-$b" -p "${b}_lidar.zip"; then unzip -q "${b}_lidar.zip" -d lidar && rm "${b}_lidar.zip"; fi
+          ls -la . fab
+      - name: Raddrizza
+        run: |
+          a=""; [ -f "dati/edifici_in_piu/$b.json.gz" ] && a="$a --piu dati/edifici_in_piu/$b.json.gz"; [ -f lidar/elenco.csv ] && a="$a --lidar lidar"
+          python3 -u case.py fab/* --base "$b.pmtiles" --fogli fogli.geojson.gz $a --uscita case.geojsons.gz
+      - name: Tessere
+        run: |
+          gzip -dc case.geojsons.gz > case.geojsons
+          tippecanoe -o "case_$b.pmtiles" -l edifici -n "Case $b" -A "Agenzia delle Entrate (CC BY 4.0); JRC DBSM R2025 (CC BY 4.0); OpenStreetMap (ODbL); rilievi LiDAR regionali e del Ministero dell'Ambiente (CC BY 4.0)" -Z13 -z15 -B13 --no-feature-limit --no-tile-size-limit --force -P case.geojsons
+          ls -la case*
+      - name: Pubblica
+        run: |
+          gh release view case-catasto >/dev/null 2>&1 || gh release create case-catasto --latest=false --title "Case del catasto per regione" --notes "Edifici con sagome e divisioni del catasto (Agenzia delle Entrate, CC BY 4.0), raddrizzate sui rilievi e con altezza propria; dove il catasto non ha l'edificio resta quello di edifici-pmtiles. Vedi case.py."
+          gh release upload case-catasto "case_$b.pmtiles" --clobber

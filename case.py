@@ -6,7 +6,7 @@ Il catasto è spostato anche di decine di metri, in modo diverso da un foglio al
 prima ogni foglio tutto insieme, poi ogni casa con quelle intorno, di pochi metri. Una casa che non ha riscontro si muove come le vicine.
 Gli edifici della base che il catasto non ha restano. Ogni edificio in uscita ha id, altezza, piani, gronda, colmo, tetto, fonte_altezza, fonte (catasto o base), epoca, uso.
 """
-import argparse, collections, csv, gzip, json, lzma, math, os, time
+import argparse, collections, csv, gzip, json, lzma, math, multiprocessing, os, time
 import cv2, numpy as np, shapely
 from shapely import STRtree
 from pyproj import Transformer
@@ -48,7 +48,7 @@ def leggi_base(tessere, piu, zone):
     # un edificio a cavallo di due tessere torna intero
     P = [p for p, _ in o.values()]; G = [l[0] if len(l) == 1 else shapely.union_all(shapely.make_valid(np.array(l, dtype=object))) for _, l in o.values()]
     if piu:
-        for k, l in json.load(open(piu)).items():
+        for k, l in json.load(gzip.open(piu) if piu.endswith(".gz") else open(piu)).items():
             x, y = map(int, k.split("-"))
             if zone and (x, y) not in zone: continue
             m = 40075016.7 * math.cos(math.radians(float(lat(y + .5)))) / N
@@ -107,6 +107,9 @@ class Allinea:
                 if e < 0: d[a] = float(np.clip(.5 * (q[u, v] - q[w]) / e, -.5, .5))
         dx, dy = cx + X[i, j] + d[0], cy + Y[i, j] - d[1]; k0, k1 = A.shape[0], A.shape[1]; return float(dx), float(dy), float((A[i:i + B.shape[0], j:j + B.shape[1]] * B).sum() / n)
 
+def _quadretto(k):
+    A, T, p = _q; x, y = k; return A.cerca(p[T.query(shapely.box(x * 25 - 25, y * 25 - 25, x * 25 + 50, y * 25 + 50))], 6, .015)
+
 def raddrizza(g, fogli, base, rilievo, dice=print):
     A = Allinea(base, rilievo); C = shapely.centroid(g); S = np.zeros((len(g), 2)); voto = np.zeros(len(g)); T = STRtree(fogli); F = np.full(len(g), -1)
     i, k = T.query(C, predicate="within"); F[i[::-1]] = k[::-1]; m = np.flatnonzero(F < 0)
@@ -132,10 +135,12 @@ def raddrizza(g, fogli, base, rilievo, dice=print):
     # secondo passo: ogni casa con quelle entro 40 m, fino a 6 m
     p = np.array([shapely.affinity.translate(q, *d) for q, d in zip(g, S)], dtype=object); T = STRtree(p); D = np.zeros_like(S); pezzi = collections.defaultdict(list); c = shapely.get_coordinates(shapely.centroid(p))
     for i, (x, y) in enumerate(c): pezzi[(int(x // 25), int(y // 25))].append(i)
-    for (x, y), l in pezzi.items():  # le case nello stesso quadretto di 25 m si muovono insieme
-        v = T.query(shapely.box(x * 25 - 25, y * 25 - 25, x * 25 + 50, y * 25 + 50)); dx, dy, u = A.cerca(p[v], 6, .015); D[l] = dx, dy; voto[l] = u
+    # le case nello stesso quadretto di 25 m si muovono insieme
+    global _q; _q = (A, T, p); K = sorted(pezzi)
+    with multiprocessing.get_context("fork").Pool(os.cpu_count()) as pool:
+        for k, (dx, dy, u) in zip(K, pool.imap(_quadretto, K, chunksize=200)): D[pezzi[k]] = dx, dy; voto[pezzi[k]] = u
     # niente strappi tra un quadretto e l'altro: media pesata dei vicini
-    K = list(pezzi); ck = np.array(K, dtype=float); from scipy.spatial import cKDTree; tk = cKDTree(ck); dk = np.array([D[pezzi[k][0]] for k in K]); vk = np.array([max(.02, voto[pezzi[k][0]]) ** 3 for k in K])
+    ck = np.array(K, dtype=float); from scipy.spatial import cKDTree; tk = cKDTree(ck); dk = np.array([D[pezzi[k][0]] for k in K]); vk = np.array([max(.02, voto[pezzi[k][0]]) ** 3 for k in K])
     for k, vic in zip(K, tk.query_ball_point(ck, 2.3)):
         w = vk[vic] / (1 + np.hypot(*(ck[vic] - k).T)); D[pezzi[k]] = (dk[vic] * w[:, None]).sum(0) / w.sum()
     S += D; dice(f"case al loro posto in {time.time() - t0:.0f} s"); return np.array([shapely.affinity.translate(q, *d) for q, d in zip(p, D)], dtype=object), S, F
