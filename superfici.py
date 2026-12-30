@@ -241,7 +241,7 @@ def leggi_shp(z, nome, dove):
         n = [x for x in q.namelist() if re.fullmatch(nome + r"\.(shp|dbf|shx|prj)", x.rsplit("/", 1)[-1], re.I)]
         if len(n) < 3: return None
         for x in n: open(f"{dove}/{x.rsplit('/', 1)[-1].lower()}", "wb").write(q.read(x))
-    m, _, g, c = pyogrio.raw.read(f"{dove}/{nome.lower()}.shp"); return dict(zip(m["fields"], c)), shapely.from_wkb(g), m["crs"]
+    m, _, g, c = pyogrio.raw.read(f"{dove}/{nome.lower()}.shp"); return dict(zip(m["fields"], c)), shapely.from_wkb(g, on_invalid="fix"), m["crs"]
 
 def veneto(voce, albero, ids, geo):
     """geo in EPSG:25832, albero su geo"""
@@ -252,7 +252,7 @@ def veneto(voce, albero, ids, geo):
     if tipo == "lotto":
         q = leggi_shp(z, "UN_VOL", dove)
         if not q: print("  senza unità volumetriche:", nome); return []
-        d, g, crs = q; h = d["UN_VOL_AV"].astype(float); crs = crs or "EPSG:6876"
+        d, g, crs = q; h = np.array([float(str(v).replace(",", ".")) if v not in (None, "") else np.nan for v in d["UN_VOL_AV"]]); crs = crs or "EPSG:6876"
     else:
         q = leggi_shp(z, "fabbric", dove); t = [leggi_shp(z, n, dove) for n in ("punti_q", "viabilit", "curve")]
         if not q: return []

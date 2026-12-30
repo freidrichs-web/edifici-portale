@@ -59,6 +59,10 @@ Dove più rilievi coprono lo stesso edificio vince il migliore, nell'ordine di `
 | Regione Veneto | altezza delle unità volumetriche dei database topografici; altrove quota di gronda della carta tecnica 1:5000 | IODL 2.0 |
 | Ministero dell'Ambiente, 2 m | LiDAR 2008-2012 della costa, 13 regioni | CC BY 4.0 |
 
+## Case del catasto (`case.py`)
+
+Prende le sagome dei fabbricati lette in `catasto-portale` (release `fabbricati-<REGIONE>`), le riporta al loro posto (il catasto è spostato anche di decine di metri, foglio per foglio) confrontandole con il LiDAR e con gli edifici europei e regionali, e dà a ogni casa la sua altezza. Gli edifici che il catasto non ha restano.
+
 ## LiDAR della Regione Sardegna (`lidar_sardegna.py`)
 
 Il rilievo del Ministero copre circa un quinto degli edifici sardi. I rilievi a 1 m della Regione (centri urbani 2013, fascia costiera 2008) coprono quasi tutte le città, con una superficie già ripulita dagli alberi. La release `lidar-sardegna` (`sardegna_lidar.zip`) contiene, riquadro per riquadro, l'altezza degli edifici sul terreno a 1 m e la quota del terreno a 5 m: l'altezza si può così calcolare su qualunque sagoma. Workflow `lidar-sardegna.yml`, avvio manuale.
