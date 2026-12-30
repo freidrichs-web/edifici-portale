@@ -7,11 +7,12 @@ Atlas o dal GHSL (raster, minimo circa 2,5 m), l'epoca di costruzione e l'uso st
 e i valori originali delle fonti (altezza e piani di OpenStreetMap, altezza EUBUCCO, altezza Microsoft).
 
 Altezza usata per ogni edificio (la prima disponibile):
-  1. altezza della cartografia regionale (EUBUCCO, rilievo aerofotogrammetrico)
-  2. altezza misurata in OpenStreetMap (tag height)
-  3. numero di piani in OpenStreetMap (tag building:levels) x 3 m
-  4. altezza Microsoft Buildings (solo con confidenza oltre il 90%, come la riporta il DBSM)
-  5. altezza stimata dal DBSM (Urban Atlas o GHSL)
+  1. altezza misurata dal LiDAR del Ministero (lidar.py): mediana del tetto
+  2. altezza della cartografia regionale (EUBUCCO, rilievo aerofotogrammetrico)
+  3. altezza misurata in OpenStreetMap (tag height)
+  4. numero di piani in OpenStreetMap (tag building:levels) x 3 m
+  5. altezza Microsoft Buildings (solo con confidenza oltre il 90%, come la riporta il DBSM)
+  6. altezza stimata dal DBSM (Urban Atlas o GHSL)
 La colonna fonte_altezza dice quale è stata usata.
 
 Uso:
@@ -23,6 +24,7 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import glob
 import gzip
 import json
 import os
@@ -62,7 +64,43 @@ def anno(serie: pd.Series, chiave: str) -> pd.Series:
     return pd.to_numeric(v, errors="coerce")
 
 
-def altezze(campi: dict) -> pd.DataFrame:
+def leggi_lidar(cartella: str) -> dict | None:
+    """Altezze misurate dal LiDAR del Ministero (lidar.py), ordinate per codice dell'edificio. Si tengono solo quelle
+    affidabili: edificio presente al momento del rilievo, impronta coperta, e una casa piccola con parti molto più alte
+    del resto si scarta (di solito è un albero che la copre)."""
+    file = sorted(glob.glob(os.path.join(cartella, "lidar_parte_*.csv.gz")))
+    if not file:
+        return None
+    parti = []
+    for f in file:
+        d = pd.read_csv(f, usecols=["id", "altezza_lidar_m", "altezza_gronda_m", "altezza_mediana_m", "copertura",
+                                    "presente", "tetto"], dtype={"id": str, "presente": str, "tetto": str})
+        ok = (d["presente"] == "si") & (d["copertura"] >= 0.6) & d["altezza_mediana_m"].between(2, 300)
+        ok &= ~((d["altezza_lidar_m"] - d["altezza_gronda_m"] > 6) & (d["altezza_gronda_m"] < 6))
+        d = d[ok]
+        parti.append(pd.DataFrame({"k": pd.util.hash_array(d["id"].to_numpy(dtype=object)),
+                                   "mediana": d["altezza_mediana_m"].astype("float32"),
+                                   "gronda": d["altezza_gronda_m"].astype("float32"),
+                                   "colmo": d["altezza_lidar_m"].astype("float32"),
+                                   "falde": d["tetto"].eq("a falde")}))
+    t = pd.concat(parti).drop_duplicates("k").sort_values("k")
+    print(f"Altezze LiDAR: {len(t)} edifici da {len(file)} file", flush=True)
+    return {c: t[c].to_numpy() for c in t.columns}
+
+
+def cerca_lidar(lidar: dict | None, ids) -> pd.DataFrame:
+    """Per ogni edificio mediana, gronda e colmo del tetto (NaN se non misurato) e se il tetto è a falde."""
+    n = len(ids)
+    if lidar is None:
+        return pd.DataFrame({"mediana": np.full(n, np.nan), "gronda": np.nan, "colmo": np.nan, "falde": False})
+    k = pd.util.hash_array(np.asarray(ids, dtype=object).astype(str).astype(object))
+    i = np.minimum(np.searchsorted(lidar["k"], k), len(lidar["k"]) - 1)
+    ok = lidar["k"][i] == k
+    return pd.DataFrame({**{c: np.where(ok, lidar[c][i].astype("float64"), np.nan) for c in ("mediana", "gronda", "colmo")},
+                         "falde": ok & lidar["falde"][i]})
+
+
+def altezze(campi: dict, lidar: dict | None = None) -> pd.DataFrame:
     osm = pd.Series(campi["osm_data"], dtype="string").fillna("")
     eub = pd.Series(campi["eub_data"], dtype="string").fillna("")
     msb = pd.Series(campi["msb_data"], dtype="string").fillna("")
@@ -71,7 +109,8 @@ def altezze(campi: dict) -> pd.DataFrame:
     h_eub = numero(eub, "height").where(lambda x: x.between(2, 400))
     h_msb = numero(msb, "height").where(lambda x: x.between(2, 400))
     h_dbsm = pd.Series(campi["height"], dtype="float64")
-    scelte = [("catasto", h_eub), ("osm_altezza", h_osm), ("osm_piani", piani_osm * ALTEZZA_PIANO),
+    mis = cerca_lidar(lidar, campi["unique_id"])
+    scelte = [("lidar", mis["mediana"]), ("catasto", h_eub), ("osm_altezza", h_osm), ("osm_piani", piani_osm * ALTEZZA_PIANO),
               ("microsoft", h_msb), ("dbsm_stima", h_dbsm)]
     altezza = pd.Series(np.nan, index=osm.index)
     fonte = pd.Series("", index=osm.index, dtype="object")
@@ -79,9 +118,11 @@ def altezze(campi: dict) -> pd.DataFrame:
         usa = altezza.isna() & valori.notna()
         altezza[usa] = valori[usa]
         fonte[usa] = nome
-    piani = piani_osm.fillna((altezza / ALTEZZA_PIANO).round().clip(lower=1))
+    # con il tetto a falde i piani si contano fino alla gronda
+    piani = piani_osm.fillna((altezza.where(~mis["falde"], mis["gronda"]) / ALTEZZA_PIANO).round().clip(lower=1))
     anno_costr = anno(eub, "age").fillna(anno(osm, "date"))
     return pd.DataFrame({"altezza": altezza.round(1), "fonte_altezza": fonte, "piani": piani,
+                         "gronda": mis["gronda"].round(1), "colmo": mis["colmo"].round(1), "falde": mis["falde"],
                          "anno_costruzione": anno_costr})
 
 
@@ -105,6 +146,7 @@ def prepara(args) -> int:
     regione_di = {c["properties"]["PRO_COM_T"]: REGIONI[int(c["properties"]["COD_REG"])] for c in confini}
     poligoni = shapely.make_valid(np.array([shapely.geometry.shape(c["geometry"]) for c in confini]))
     albero = STRtree(poligoni)
+    lidar = leggi_lidar(args.lidar) if args.lidar else None
     verso_wgs84 = Transformer.from_crs(3035, 4326, always_xy=True)
 
     os.makedirs(os.path.join(args.uscita, "regioni"), exist_ok=True)
@@ -136,7 +178,7 @@ def prepara(args) -> int:
             comune[mancanti[vicini[0]]] = codici[vicini[1]]
         g4326 = shapely.transform(g, lambda xy: np.column_stack(verso_wgs84.transform(xy[:, 0], xy[:, 1])))
         g4326 = shapely.set_precision(g4326, 1e-7, mode="pointwise")  # solo arrotondamento, senza ricostruire la topologia
-        a = altezze(campi)
+        a = altezze(campi, lidar)
         d = pd.DataFrame({
             "id": campi["unique_id"], "comune": comune,
             "superficie": pd.Series(campi["area"], dtype="float64").round(1),
@@ -157,7 +199,11 @@ def prepara(args) -> int:
                              "epoca": d["epoca"].map(EPOCHE).fillna("sconosciuta"),
                              "uso": d["uso"].map(USI).fillna("sconosciuto"),
                              "anno_costruzione": d["anno_costruzione"].astype("Int64")})
-        righe_prop = prop.to_json(orient="records", lines=True, force_ascii=False).splitlines()
+        # solo dove c'è il rilievo: gronda e colmo del tetto, e se è a falde
+        prop["gronda"], prop["colmo"] = d["gronda"], d["colmo"]
+        prop["tetto"] = np.where(d["gronda"].isna(), None, np.where(d["falde"], "falde", "piano"))
+        righe_prop = [r.replace(',"gronda":null,"colmo":null,"tetto":null', "")
+                      for r in prop.to_json(orient="records", lines=True, force_ascii=False).splitlines()]
         per_regione = defaultdict(list)
         for i, (pr, ge) in enumerate(zip(righe_prop, testo_geom)):
             per_regione[regione[i]].append('{"type":"Feature","properties":' + pr + ',"geometry":' + ge + "}\n")
@@ -166,7 +212,7 @@ def prepara(args) -> int:
 
         # statistiche per comune
         d = d[d["comune"] != ""]
-        d["misurata"] = d["fonte_altezza"].isin(["catasto", "osm_altezza", "osm_piani", "microsoft"])
+        d["misurata"] = d["fonte_altezza"].isin(["lidar", "catasto", "osm_altezza", "osm_piani", "microsoft"])
         d["altezza_x_sup"] = d["altezza"] * d["superficie"]
         d["sup_con_altezza"] = d["superficie"].where(d["altezza"].notna(), 0)
         agg = d.groupby("comune").agg(edifici=("id", "size"), superficie_impronta_m2=("superficie", "sum"),
@@ -231,6 +277,7 @@ def main() -> int:
     q.add_argument("--gpkg", required=True)
     q.add_argument("--confini", required=True)
     q.add_argument("--uscita", default="lavoro")
+    q.add_argument("--lidar", default="", help="cartella con i lidar_parte_*.csv.gz della release edifici-lidar")
     args = p.parse_args()
     return prepara(args)
 

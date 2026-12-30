@@ -1,0 +1,34 @@
+name: LiDAR Sardegna (Regione)
+
+# Avvio manuale: i rilievi della Regione (2008 e 2013) non cambiano. Riprende i riquadri già letti in un'esecuzione precedente non completata.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lidar-sardegna
+  cancel-in-progress: false
+
+jobs:
+  leggi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: lidar-sardegna
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 -m pip install --break-system-packages numpy rasterio requests
+      - name: Riprendi da dove era
+        run: |
+          mkdir -p lavoro/sardegna
+          gh release download "$TAG" -p sardegna_lidar.zip -D lavoro 2>/dev/null || exit 0
+          unzip -q lavoro/sardegna_lidar.zip -d lavoro/sardegna && rm lavoro/sardegna_lidar.zip
+      - run: python3 lidar_sardegna.py leggi 300
+      - run: python3 lidar_sardegna.py impacchetta
+      - name: Salva nella release
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --latest=false --title "LiDAR Sardegna" --notes "Altezza degli edifici sul terreno (1 m) e quota del terreno (5 m) dai rilievi LiDAR della Regione Autonoma della Sardegna, centri urbani 2013 e fascia costiera 2008. Formato: vedi lidar_sardegna.py."
+          gh release upload "$TAG" lavoro/sardegna_lidar.zip --clobber

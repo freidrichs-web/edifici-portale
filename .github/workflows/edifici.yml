@@ -112,8 +112,16 @@ jobs:
       - name: Confini comunali
         run: curl -sSfL --retry 5 -o /home/runner/comuni.geojson https://raw.githubusercontent.com/freidrichs-web/istat-portale/main/dati/confini/comuni.geojson
 
+      - name: Altezze misurate dal LiDAR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /home/runner/lidar
+          gh release download edifici-lidar -p "lidar_parte_*.csv.gz" -D /home/runner/lidar
+          ls /home/runner/lidar | wc -l
+
       - name: Elabora
-        run: python edifici.py prepara --gpkg /home/runner/dbsm.gpkg --confini /home/runner/comuni.geojson --uscita /home/runner/lavoro
+        run: python edifici.py prepara --gpkg /home/runner/dbsm.gpkg --confini /home/runner/comuni.geojson --uscita /home/runner/lavoro --lidar /home/runner/lidar
 
       - uses: actions/upload-artifact@v5
         with:
