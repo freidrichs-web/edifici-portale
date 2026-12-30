@@ -20,6 +20,7 @@ def misure(cartella):
         if "fonte" not in d: d["fonte"] = "ministero"
         d = d.rename(columns={"altezza_mediana_m": "mediana", "altezza_gronda_m": "gronda", "altezza_lidar_m": "colmo", "fonte": "fonte_misura"})
         ok = (d.presente == "si") & ((d.copertura >= .6) | d.fonte_misura.str.startswith("veneto")) & d.mediana.between(2, 300) & ~((d.colmo - d.gronda > 6) & (d.gronda < 6))
+        ok &= ~((d.fonte_misura == "veneto_foglio") & (d.mediana > 25))  # nella carta tecnica le altezze così sono quasi sempre quote sbagliate
         d = d[ok]; d["tetto"] = d.tetto.map({"a falde": "falde", "piano": "piano"}).fillna(""); yield d[["id", "mediana", "gronda", "colmo", "tetto", "fonte_misura", "copertura"]]
 
 if __name__ == "__main__":
