@@ -1,0 +1,91 @@
+name: Altezze dalle altre fonti
+
+# Fonti regionali e comunali e griglia a 2 m del Ministero (superfici.py). Ogni parte salva nella release edifici-lidar e riparte da dove era.
+# Prova ogni sei ore finché resta qualcosa da leggere; finito tutto non fa più niente. Ogni giro che legge qualcosa rifà le tessere (altezze.yml).
+on:
+  schedule:
+    - cron: "29 3,9,15,21 * * *"
+  workflow_dispatch:
+    inputs:
+      solo:
+        description: "Una fonte sola (vuoto = tutte)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: superfici
+  cancel-in-progress: false
+
+env:
+  RELEASE: edifici-lidar
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  piano:
+    runs-on: ubuntu-latest
+    outputs:
+      parti: ${{ steps.p.outputs.parti }}
+    steps:
+      - id: p
+        env:
+          SOLO: ${{ github.event.inputs.solo }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE" -q '.assets[].name' > nomi.txt
+          python3 - >> "$GITHUB_OUTPUT" <<'P'
+          import json, os
+          nomi = set(open("nomi.txt").read().split()); solo = os.environ.get("SOLO", "")
+          # in quante parti si divide ogni fonte: poche, per non pesare sui servizi
+          parti = {"costa": 6, "toscana": 2, "trento": 3, "bolzano": 2, "venezia": 1, "genova": 1, "firenze": 1, "veneto": 1}
+          l = [{"fonte": f, "k": k, "n": n, "p": f"{f}_{k:02d}"} for f, n in parti.items() for k in range(n) if (not solo or f == solo) and f"superficie_{f}_{k:02d}.finita.txt" not in nomi]
+          print("parti=" + json.dumps(l))
+          P
+
+  leggi:
+    needs: piano
+    if: needs.piano.outputs.parti != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 17
+      matrix:
+        parte: ${{ fromJSON(needs.piano.outputs.parti) }}
+    env:
+      P: ${{ matrix.parte.p }}
+      FONTE: ${{ matrix.parte.fonte }}
+      K: ${{ matrix.parte.k }}
+      N: ${{ matrix.parte.n }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - run: python3 -m pip install --break-system-packages numpy requests urllib3 shapely pyproj rasterio pyogrio pmtiles mapbox-vector-tile scipy tifffile imagecodecs
+      - name: Sagome e lavoro già fatto
+        run: |
+          mkdir -p tessere lavoro
+          for r in $(python3 -c "import superfici as S; print(*S.REGIONI['$FONTE'])"); do gh release download edifici-pmtiles -p "$r.pmtiles" -D tessere; done
+          gh release download "$RELEASE" -p "superficie_$P.*" -D lavoro 2>/dev/null || true
+          [ -f "lavoro/superficie_$P.csv.gz" ] && gunzip "lavoro/superficie_$P.csv.gz" || rm -f "lavoro/superficie_$P.fatti.txt"
+      - name: Leggi
+        id: l
+        run: python3 -u superfici.py leggi "$FONTE" "$K" "$N" 290
+      - name: Salva
+        if: always() && steps.l.outcome != 'skipped'
+        run: |
+          cd lavoro && ls -la
+          [ -s "superficie_$P.csv" ] || exit 0
+          [ "${{ steps.l.outputs.mancano }}" = "0" ] && date -u +%Y-%m-%d > "superficie_$P.finita.txt"
+          gzip -9 "superficie_$P.csv"
+          for i in 1 2 3; do gh release upload "$RELEASE" superficie_$P.* --clobber && exit 0; sleep $((RANDOM % 20 + 5)); done
+          exit 1
+
+  tessere:
+    needs: leggi
+    if: always() && needs.leggi.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh workflow run altezze.yml -R "$GITHUB_REPOSITORY" --ref main

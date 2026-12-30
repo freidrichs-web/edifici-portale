@@ -43,6 +43,22 @@ Fonte: EU Digital Building Stock Model R2025, Joint Research Centre (CC BY 4.0);
 
 I rilievi LiDAR a 1 m del Ministero dell'Ambiente (PST, 2008-2014, CC BY 4.0) misurano circa 9,7 milioni di edifici. `lidar.py` li legge (release `edifici-lidar`), `altezze.py` e il workflow `altezze.yml` li uniscono alle tessere della release `edifici-pmtiles`: ogni edificio misurato ha in più `mediana`, `gronda` e `colmo` (metri sul terreno) e `tetto` (`piano` o `falde`). `altezza` resta quella delle fonti qui sopra: si usa `mediana` se c'è, altrimenti `altezza`.
 
+### Altre fonti (`superfici.py`, workflow `superfici.yml`)
+
+Dove più rilievi coprono lo stesso edificio vince il migliore, nell'ordine di `altezze.py`; `fonte_misura` dice quale è stato usato.
+
+| Fonte | Rilievo | Licenza |
+|---|---|---|
+| Comune di Firenze | LiDAR 2023 | CC BY 4.0 |
+| Comune di Genova | LiDAR 2018, 0,5 m in città e 1 m nel resto | da indicare come fonte |
+| Provincia di Trento | LiDAR 2014-2018, modello dei soli edifici a 0,5 m | CC BY 4.0 |
+| Provincia di Bolzano | superficie e terreno a 0,5 m (letti a 1 m) | CC0 |
+| Città metropolitana di Venezia | superficie e terreno 2014 | da indicare come fonte |
+| Ministero dell'Ambiente, 1 m | LiDAR 2008-2014 (`lidar.py`) | CC BY 4.0 |
+| Regione Toscana | superficie 2021 a 1 m da foto aeree | CC BY 4.0 |
+| Regione Veneto | altezza delle unità volumetriche dei database topografici; altrove quota di gronda della carta tecnica 1:5000 | IODL 2.0 |
+| Ministero dell'Ambiente, 2 m | LiDAR 2008-2012 della costa, 13 regioni | CC BY 4.0 |
+
 ## LiDAR della Regione Sardegna (`lidar_sardegna.py`)
 
 Il rilievo del Ministero copre circa un quinto degli edifici sardi. I rilievi a 1 m della Regione (centri urbani 2013, fascia costiera 2008) coprono quasi tutte le città, con una superficie già ripulita dagli alberi. La release `lidar-sardegna` (`sardegna_lidar.zip`) contiene, riquadro per riquadro, l'altezza degli edifici sul terreno a 1 m e la quota del terreno a 5 m: l'altezza si può così calcolare su qualunque sagoma. Workflow `lidar-sardegna.yml`, avvio manuale.
