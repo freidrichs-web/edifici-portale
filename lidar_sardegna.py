@@ -12,16 +12,18 @@ Dove due rilievi si sovrappongono vale quello più nuovo: in elenco.csv i riquad
 """
 import csv, io, json, os, sys, time, zipfile
 from concurrent.futures import ThreadPoolExecutor
-import numpy as np, rasterio, requests
+import numpy as np, rasterio, rasterio.warp, requests
 from rasterio.transform import from_origin
 
 WFS = "https://webgis.regione.sardegna.it/geoserver/dbu/ows?service=WFS&version=2.0.0&request=GetFeature&srsName=EPSG:4326&outputFormat=application/json&typeNames="
 RILIEVI = [("2008", "dbu:QU2k_fasciacostiera2008_DTM_DSM1m", "nomemappa", "dsm_buildi"), ("2013", "dbu:QU2k_DTM_DSM1m_centri_urbani_2013", "mappa", "dsm_build")]
+ALGHERO = "https://webgis.regione.sardegna.it/scaricocartografiaETL/modelliDigitali/Alghero_2008_DTM_DSM/"
 CARTELLA = "lavoro/sardegna"; INSIEME = 4; MINIMO = 1.5
 s = requests.Session(); s.headers["User-Agent"] = "edifici-portale (github.com/freidrichs-web/edifici-portale)"
 
 def riquadri():
-    out = []
+    # Alghero ha un rilievo a parte: superficie a 1 m con anche gli alberi, terreno a 5 m. Sta per primo, così dove c'è altro vale l'altro
+    out = [{"riquadro": "2008_alghero", "anno": "2008", "dtm": ALGHERO + "DTM5m_alghero.zip", "dsm": ALGHERO + "DSM1m_alghero.zip", "ovest": 8.24850234, "sud": 40.53497549, "est": 8.36840645, "nord": 40.65154723}]
     for anno, strato, nome, edifici in RILIEVI:
         for t in range(6):
             try: d = s.get(WFS + strato, timeout=180); d.raise_for_status(); d = d.json(); break
@@ -55,8 +57,21 @@ def scrivi(f, v, x, y, c, vuoto):
     with rasterio.open(f + ".tmp", "w", driver="GTiff", height=v.shape[0], width=v.shape[1], count=1, dtype=v.dtype, crs="EPSG:32632", nodata=vuoto, transform=from_origin(x, y, c, c), compress="deflate", predictor=2, zlevel=9, tiled=True) as d: d.write(v, 1)
     os.replace(f + ".tmp", f)
 
+def alghero(r):
+    import tempfile
+    from rasterio.warp import reproject, Resampling
+    with tempfile.TemporaryDirectory() as t:
+        for n in ("dsm", "dtm"):
+            f = f"{t}/{n}.zip"; open(f, "wb").write(s.get(r[n], timeout=600).content); zipfile.ZipFile(f).extractall(f"{t}/{n}")
+        g = lambda n: rasterio.open(next(f"{t}/{n}/{x}" for x in os.listdir(f"{t}/{n}") if x.lower().endswith(".img")))
+        with g("dsm") as a, g("dtm") as b:
+            w, sud, e, no = [int(v) for v in rasterio.warp.transform_bounds(a.crs or "EPSG:3003", "EPSG:32632", *a.bounds)]; w -= w % 5; no -= no % 5; H, W = (no - sud) // 5 * 5, (e - w) // 5 * 5; q = []
+            for d in (a, b):
+                v = np.full((H, W), np.nan, "float32"); reproject(rasterio.band(d, 1), v, src_crs=d.crs or "EPSG:3003", src_nodata=d.nodata, dst_transform=from_origin(w, no, 1, 1), dst_crs="EPSG:32632", dst_nodata=np.nan, resampling=Resampling.bilinear); v[(v < -50) | (v > 2000)] = np.nan; q.append(v)
+    return (q[1], w, no, 1), (q[0], w, no, 1)
+
 def uno(r):
-    a, b = griglia(r["dtm"]), griglia(r["dsm"])
+    a, b = alghero(r) if r["riquadro"] == "2008_alghero" else (griglia(r["dtm"]), griglia(r["dsm"]))
     if a is None or b is None: return "manca"
     t, x, y, c = a; e, x2, y2, c2 = b
     if t.shape != e.shape or abs(x - x2) > .01 or abs(y - y2) > .01 or c != 1 or c2 != 1:
