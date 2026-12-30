@@ -245,7 +245,7 @@ def leggi_shp(z, nome, dove):
 
 def veneto(voce, albero, ids, geo):
     """geo in EPSG:25832, albero su geo"""
-    tipo, nome, x = voce; dove = f"/tmp/veneto_{os.getpid()}"; shutil.rmtree(dove, ignore_errors=True); os.makedirs(dove); z = f"{dove}/a.zip"
+    tipo, nome, x = voce; dove = f"/tmp/veneto_{os.getpid()}_{threading.get_ident()}"; shutil.rmtree(dove, ignore_errors=True); os.makedirs(dove); z = f"{dove}/a.zip"
     b = prendi(V + "downloadGeoDBT", params={"lotto": nome, "rif": "ETRF2000", "type": "aree"}) if tipo == "lotto" else prendi(V + "downloadCtrn5000_10000_Ctrr10000", params={"dataCtrDtmId": x["dataCtrDtmId"]})
     if not b or b[:2] != b"PK": return []
     open(z, "wb").write(b)
@@ -299,7 +299,7 @@ def leggi(fonte, k, n, minuti):
     elif fonte == "veneto":
         ids, geo = [], []
         for u in E.values(): ids += list(u); geo += list(u.values())
-        t = Transformer.from_crs(4326, 25832, always_xy=True); geo = shapely.make_valid(shapely.transform(np.array(geo, dtype=object), lambda c: np.column_stack(t.transform(c[:, 0], c[:, 1])))); albero = shapely.STRtree(geo); lavori = veneto_elenco(); nome = lambda l: f"{l[0]} {l[1]}"; fai = lambda l: veneto(l, albero, ids, geo); insieme = 1
+        t = Transformer.from_crs(4326, 25832, always_xy=True); geo = shapely.make_valid(shapely.transform(np.array(geo, dtype=object), lambda c: np.column_stack(t.transform(c[:, 0], c[:, 1])))); albero = shapely.STRtree(geo); lavori = veneto_elenco(); nome = lambda l: f"{l[0]} {l[1]}"; fai = lambda l: veneto(l, albero, ids, geo); insieme = 2
         print(len(geo), "edifici da misurare,", len(lavori), "file", flush=True)
     else:
         lavori = sorted(E.items()); nome = lambda l: "-".join(map(str, l[0])); fai = lambda l: globals()[fonte](l[1]); insieme = INSIEME; print(len(lavori), "zone,", sum(len(u) for u in E.values()), "edifici da misurare", flush=True)

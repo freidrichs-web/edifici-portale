@@ -42,6 +42,8 @@ jobs:
         run: |
           mkdir -p lidar
           gh release download edifici-lidar -p "lidar_parte_*.csv.gz" -p "superficie_*.csv.gz" -D lidar
+          # il Veneto si legge fuori da GitHub e sta nel ramo «veneto»
+          git fetch -q --depth 1 origin veneto && git show FETCH_HEAD:superficie_veneto_00.csv.gz > lidar/superficie_veneto_00.csv.gz || rm -f lidar/superficie_veneto_00.csv.gz
           python3 altezze.py lidar misure.csv
           gh release download edifici-pmtiles -p "$R.pmtiles" -D vecchie
           tile-join -f -pk -c misure.csv -o "$R.pmtiles" "vecchie/$R.pmtiles"
