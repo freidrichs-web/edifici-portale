@@ -159,6 +159,16 @@ def altezze(g, rilievo, base, P, blocco=500):
             if len(v) >= 4 and quota[i] >= .5: M[i] = np.percentile(alti, (50, 25, 90))
     i, k = STRtree(base).query(g, predicate="intersects"); a = shapely.area(shapely.intersection(g[i], base[k])); sotto = np.full(n, -1); o = np.argsort(a); sotto[i[o]] = k[o]; tot = np.bincount(i, a, n); return M, quota, sotto, tot / np.maximum(shapely.area(g), .1)
 
+def togli(g, case, dentro=None):
+    """g meno le case, su una griglia di 1 cm: i contorni del catasto a volte si incrociano di un millimetro e il conto esatto non riesce"""
+    for passo in (.01, .1):
+        try:
+            u = shapely.union_all(shapely.make_valid(case), grid_size=passo); g = shapely.make_valid(g)
+            if dentro is not None: g = shapely.intersection(g, shapely.make_valid(dentro), grid_size=passo)
+            return shapely.difference(g, u, grid_size=passo)
+        except shapely.errors.GEOSException: pass
+    return None  # uno su un milione: l'edificio del catasto basta
+
 def unisci(p, M, quota, sotto, base, P, zone=None):
     """le case del catasto e, dove il catasto non ha niente, gli edifici o i pezzi di edificio della base"""
     p = np.array([q if q.geom_type == "Polygon" else max((v for v in getattr(q, "geoms", []) if v.geom_type == "Polygon"), key=lambda v: v.area, default=None) for q in p], dtype=object); vive = np.array([q is not None for q in p]); T = STRtree(p); esce = []
@@ -189,9 +199,11 @@ def unisci(p, M, quota, sotto, base, P, zone=None):
     resti = []; di = []
     for j, g in enumerate(base):
         if j in per:
-            u = shapely.union_all(p[per[j]]); r = g.difference(u)
-            if r.area > .3 * g.area or r.area > 40: r = r.buffer(-1.7, join_style="mitre").buffer(1.7, join_style="mitre").intersection(g).difference(u)
-            else: continue
+            r = togli(g, p[per[j]])
+            if r is None or not (r.area > .3 * g.area or r.area > 40): continue
+            # quello che resta dopo aver tolto le strisce, senza uscire dall'edificio
+            r = togli(r.buffer(-1.7, join_style="mitre").buffer(1.7, join_style="mitre"), p[per[j]], g)
+            if r is None: continue
             l = [q for q in getattr(r, "geoms", [r]) if q.geom_type == "Polygon" and q.area > 25]
         else: l = [q for q in getattr(g, "geoms", [g]) if q.geom_type == "Polygon" and q.area > 5]
         resti += l; di += [j] * len(l)
