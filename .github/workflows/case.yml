@@ -1,27 +1,56 @@
 name: Case del catasto al loro posto
 
-# Avvio manuale, una regione alla volta: servono le case lette in catasto-portale (release fabbricati-<REGIONE>).
+# Ogni giorno prende le regioni che catasto-portale ha finito di leggere (release fabbricati-<REGIONE>) e che qui mancano o sono più vecchie. Si può anche avviare a mano per una regione.
 on:
+  schedule:
+    - cron: "43 5,17 * * *"
   workflow_dispatch:
     inputs:
       regione:
         description: "Regione come in catasto-portale (es. SARDEGNA)"
-        required: true
-        default: "SARDEGNA"
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
 concurrency:
-  group: case-${{ github.event.inputs.regione }}
+  group: case
 
 jobs:
-  case:
+  piano:
     runs-on: ubuntu-latest
+    outputs:
+      regioni: ${{ steps.p.outputs.regioni }}
+    steps:
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOLO: ${{ github.event.inputs.regione }}
+        run: |
+          curl -sSfL --retry 5 -o stato.json https://raw.githubusercontent.com/freidrichs-web/catasto-portale/main/dati/fabbricati/stato.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/case-catasto" -q '.assets[]|[.name,.updated_at]|@tsv' > fatte.txt || true
+          python3 - >> "$GITHUB_OUTPUT" <<'P'
+          import json, os
+          solo = os.environ.get("SOLO"); fatte = dict(l.split("\t") for l in open("fatte.txt").read().splitlines()); nome = lambda r: {"VALLE-AOSTA": "valle_d_aosta"}.get(r, r.lower().replace("-", "_"))
+          l = [solo] if solo else [r for r, v in json.load(open("stato.json"))["regioni"].items() if v.get("letta") and not v.get("in_corso") and fatte.get(f"case_{nome(r)}.pmtiles", "")[:10] < v["letta"]]
+          print("regioni=" + json.dumps([{"R": r, "b": nome(r)} for r in l]))
+          P
+
+  case:
+    needs: piano
+    if: needs.piano.outputs.regioni != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        regione: ${{ fromJSON(needs.piano.outputs.regioni) }}
     timeout-minutes: 350
     env:
       GH_TOKEN: ${{ github.token }}
-      R: ${{ github.event.inputs.regione }}
+      R: ${{ matrix.regione.R }}
+      b: ${{ matrix.regione.b }}
     steps:
       - uses: actions/checkout@v7
       - name: Strumenti
@@ -32,7 +61,7 @@ jobs:
           make -s -C /tmp/tippecanoe -j"$(nproc)" && sudo make -s -C /tmp/tippecanoe install
       - name: Dati
         run: |
-          b=$(echo "$R" | tr 'A-Z-' 'a-z_'); echo "b=$b" >> "$GITHUB_ENV"; mkdir -p fab lidar
+          mkdir -p fab lidar
           # le case: i pezzi letti a mano (.xz) o il file intero letto da GitHub (.gz)
           gh api "repos/freidrichs-web/catasto-portale/releases/tags/fabbricati-$R" -q '.assets[].name' > nomi.txt
           grep -E "^fabbricati_.*[.]jsonl[.](xz|gz)$" nomi.txt | while read -r n; do gh release download "fabbricati-$R" -R freidrichs-web/catasto-portale -p "$n" -D fab; done
