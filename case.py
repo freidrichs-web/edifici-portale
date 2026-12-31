@@ -115,14 +115,18 @@ def raddrizza(g, fogli, base, rilievo, dice=print):
     i, k = T.query(C, predicate="within"); F[i[::-1]] = k[::-1]; m = np.flatnonzero(F < 0)
     if len(m): i, k = T.query_nearest(C[m], max_distance=300, all_matches=False); F[m[i]] = k
     per = collections.defaultdict(list)
-    for i, f in enumerate(F): per[f].append(i)
+    c = shapely.get_coordinates(C)
+    # le case senza foglio, o di un foglio con un punto lontanissimo, vanno a gruppi di 1 km
+    for i, f in enumerate(F): per[f if f >= 0 else (-1, int(c[i, 0] // 1000), int(c[i, 1] // 1000))].append(i)
+    for f in [f for f, l in per.items() if not isinstance(f, tuple) and max(np.ptp(c[l], axis=0)) > 8000]:
+        for i in per.pop(f): per[(f, int(c[i, 0] // 1000), int(c[i, 1] // 1000))].append(i)
     esiti = {}; t0 = time.time()
     for f, l in per.items():
         n = len(l); q = g[l]
         # i fogli di campagna sono grandi e con poche case: servono abbastanza case perché uno spostamento grande non combaci per caso
         R = 80 if n >= 25 else 45 if n >= 10 else 25 if n >= 4 else 12; dx, dy, v = A.cerca(q, R, .12 / 80 if n >= 10 else .3 / 80); esiti[f] = (dx, dy, v, n)
     # un foglio con poche case o che combacia male si muove come i fogli vicini
-    buoni = [f for f, e in esiti.items() if e[3] >= 10 and e[2] > .6 and f >= 0]; cb = np.array([shapely.get_coordinates(shapely.centroid(fogli[f]))[0] for f in buoni]) if buoni else np.zeros((0, 2))
+    buoni = [f for f, e in esiti.items() if e[3] >= 10 and e[2] > .6 and not isinstance(f, tuple)]; cb = np.array([shapely.get_coordinates(shapely.centroid(fogli[f]))[0] for f in buoni]) if buoni else np.zeros((0, 2))
     for f, l in per.items():
         dx, dy, v, n = esiti[f]
         if (n < 10 or v < .5) and len(buoni) and v < .8:

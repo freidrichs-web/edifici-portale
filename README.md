@@ -49,7 +49,7 @@ Dove più rilievi coprono lo stesso edificio vince il migliore, nell'ordine di `
 
 | Fonte | Rilievo | Licenza |
 |---|---|---|
-| Comune di Firenze | LiDAR 2023 | CC BY 4.0 |
+| Comune di Firenze | LiDAR 2023: pronto in `superfici.py`, ma il sito del Comune rifiuta le connessioni e per ora non si legge | CC BY 4.0 |
 | Comune di Genova | LiDAR 2018, 0,5 m in città e 1 m nel resto | da indicare come fonte |
 | Provincia di Trento | LiDAR 2014-2018, modello dei soli edifici a 0,5 m | CC BY 4.0 |
 | Provincia di Bolzano | superficie e terreno a 0,5 m (letti a 1 m) | CC0 |

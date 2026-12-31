@@ -38,9 +38,10 @@ jobs:
           python3 - >> "$GITHUB_OUTPUT" <<'P'
           import json, os
           nomi = set(open("nomi.txt").read().split()); solo = os.environ.get("SOLO", "")
+          # Firenze non è qui: data.comune.fi.it rifiuta le connessioni (30 e 31 dicembre 2026), resta la superficie della Toscana
           # il Veneto non è qui: il sito della Regione non risponde a GitHub. Si legge da un altro computer con «superfici.py leggi veneto 0 1» e si salva nel ramo «veneto»
           # in quante parti si divide ogni fonte: poche, per non pesare sui servizi
-          parti = {"costa": 6, "toscana": 2, "trento": 3, "bolzano": 2, "venezia": 1, "genova": 1, "firenze": 1}
+          parti = {"costa": 6, "toscana": 2, "trento": 3, "bolzano": 2, "venezia": 1, "genova": 1}
           l = [{"fonte": f, "k": k, "n": n, "p": f"{f}_{k:02d}"} for f, n in parti.items() for k in range(n) if (not solo or f == solo) and f"superficie_{f}_{k:02d}.finita.txt" not in nomi]
           print("parti=" + json.dumps(l))
           P
