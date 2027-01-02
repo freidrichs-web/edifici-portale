@@ -1,6 +1,6 @@
 """Le case del catasto al loro posto e con la loro altezza: sagome e divisioni del catasto (catasto-portale, release fabbricati-<REGIONE>), posizione e altezza dai rilievi.
 
-  python case.py fabbricati.jsonl[.gz|.xz] ... --base tessere/<regione>.pmtiles [--piu edifici.json] [--lidar cartella] --fogli fogli_<REGIONE>.geojson.gz --uscita case.geojsons.gz
+  python case.py fabbricati.jsonl[.gz|.xz] ... --base tessere/<regione>.pmtiles [--piu edifici.json] [--lidar cartella] --fogli fogli_<REGIONE>.geojson.gz ... --uscita case.geojsons.gz
 
 Il catasto è spostato anche di decine di metri, in modo diverso da un foglio all'altro. Si raddrizza in due passi, confrontandolo con dove i rilievi vedono gli edifici (LiDAR dove c'è, altrimenti le sagome europee e regionali):
 prima ogni foglio tutto insieme, poi ogni casa con quelle intorno, di pochi metri. Una casa che non ha riscontro si muove come le vicine.
@@ -232,7 +232,7 @@ def unisci(p, M, sotto, base, P, esce):
 
 def fai(a):
     t0 = time.time(); dice = lambda *x: print(*x, f"({time.time() - t0:.0f} s, memoria massima {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2 ** 20:.1f} GB)", flush=True); g, z = leggi_catasto(a.fabbricati); dice(len(g), "case del catasto"); P, b = leggi_base(a.base, a.piu, z if a.solo_letti else None); del z; libera(); dice(len(b), "edifici della base"); R = Rilievo(a.lidar)
-    d = json.load(gzip.open(a.fogli)); fo = shapely.make_valid(piano(np.array([shapely.geometry.shape(f["geometry"]) for f in d["features"]], dtype=object))); del d; p = raddrizza(g, fo, b, R, dice); del g, fo; libera(); M, _, s, _ = altezze(p, R, b, P); libera(); dice("altezze")
+    d = [e for f in a.fogli for e in json.load(gzip.open(f))["features"]]; fo = shapely.make_valid(piano(np.array([shapely.geometry.shape(f["geometry"]) for f in d], dtype=object))); del d; p = raddrizza(g, fo, b, R, dice); del g, fo; libera(); M, _, s, _ = altezze(p, R, b, P); libera(); dice("altezze")
     with gzip.open(a.uscita, "wt", compresslevel=4) as f:
         esce = Scrittore(f, torna); resti, di, scrivi, falde = unisci(p, M, s, b, P, esce); del p, b, M, s; libera(); dice("case e base unite")
         resti = np.array(resti, dtype=object); Mr = altezze(resti, R, resti, P)[0] if len(resti) else []; c = shapely.get_coordinates(shapely.centroid(resti)) if len(resti) else []
@@ -245,4 +245,4 @@ def fai(a):
     dice(esce.n, "edifici:", dict(esce.k.most_common()))
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(); p.add_argument("fabbricati", nargs="+"); p.add_argument("--base", required=True); p.add_argument("--piu"); p.add_argument("--lidar"); p.add_argument("--fogli", required=True); p.add_argument("--uscita", required=True); p.add_argument("--solo-letti", action="store_true"); fai(p.parse_args())
+    p = argparse.ArgumentParser(); p.add_argument("fabbricati", nargs="+"); p.add_argument("--base", required=True); p.add_argument("--piu"); p.add_argument("--lidar"); p.add_argument("--fogli", nargs="+", required=True); p.add_argument("--uscita", required=True); p.add_argument("--solo-letti", action="store_true"); fai(p.parse_args())

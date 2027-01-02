@@ -65,7 +65,9 @@ jobs:
           # le case: i pezzi letti a mano (.xz) o il file intero letto da GitHub (.gz)
           gh api "repos/freidrichs-web/catasto-portale/releases/tags/fabbricati-$R" -q '.assets[].name' > nomi.txt
           grep -E "^fabbricati_.*[.]jsonl[.](xz|gz)$" nomi.txt | while read -r n; do gh release download "fabbricati-$R" -R freidrichs-web/catasto-portale -p "$n" -D fab; done
-          curl -sSfL --retry 5 -o fogli.geojson.gz "https://raw.githubusercontent.com/freidrichs-web/catasto-portale/main/dati/fogli/fogli_$R.geojson.gz"
+          # i fogli di mappa di Trento e Bolzano sono in due file
+          F="$R"; if [ "$R" = TRENTINO-ALTO-ADIGE ]; then F="TRENTO BOLZANO"; fi
+          for f in $F; do curl -sSfL --retry 5 -o "fogli_$f.geojson.gz" "https://raw.githubusercontent.com/freidrichs-web/catasto-portale/main/dati/fogli/fogli_$f.geojson.gz"; done
           gh release download edifici-pmtiles -p "$b.pmtiles"
           if gh release download "lidar-$b" -p "${b}_lidar.zip"; then unzip -q "${b}_lidar.zip" -d lidar && rm "${b}_lidar.zip"; fi
           ls -la . fab
@@ -75,13 +77,14 @@ jobs:
           sudo fallocate -l 8G /riserva && sudo chmod 600 /riserva && sudo mkswap -q /riserva && sudo swapon /riserva || true
           free -g; df -h /
           a=""; [ -f "dati/edifici_in_piu/$b.json.gz" ] && a="$a --piu dati/edifici_in_piu/$b.json.gz"; [ -f lidar/elenco.csv ] && a="$a --lidar lidar"
-          python3 -u case.py fab/* --base "$b.pmtiles" --fogli fogli.geojson.gz $a --uscita case.geojsons.gz
+          python3 -u case.py fab/* --base "$b.pmtiles" --fogli fogli_*.geojson.gz $a --uscita case.geojsons.gz
       - name: Tessere
         run: |
           sudo swapoff /riserva && sudo rm -f /riserva || true
           rm -rf fab lidar
           gzip -dc case.geojsons.gz > case.geojsons
-          tippecanoe -o "case_$b.pmtiles" -l edifici -n "Case $b" -A "Agenzia delle Entrate (CC BY 4.0); JRC DBSM R2025 (CC BY 4.0); OpenStreetMap (ODbL); rilievi LiDAR regionali e del Ministero dell'Ambiente (CC BY 4.0)" -Z13 -z15 -B13 --no-feature-limit --no-tile-size-limit --force -P case.geojsons
+          C="Agenzia delle Entrate"; if [ "$R" = TRENTINO-ALTO-ADIGE ]; then C="Province autonome di Trento e Bolzano, catasto"; fi
+          tippecanoe -o "case_$b.pmtiles" -l edifici -n "Case $b" -A "$C (CC BY 4.0); JRC DBSM R2025 (CC BY 4.0); OpenStreetMap (ODbL); rilievi LiDAR regionali e del Ministero dell'Ambiente (CC BY 4.0)" -Z13 -z15 -B13 --no-feature-limit --no-tile-size-limit --force -P case.geojsons
           ls -la case*
       - name: Pubblica
         run: |
