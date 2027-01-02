@@ -6,7 +6,7 @@ Il catasto è spostato anche di decine di metri, in modo diverso da un foglio al
 prima ogni foglio tutto insieme, poi ogni casa con quelle intorno, di pochi metri. Una casa che non ha riscontro si muove come le vicine.
 Gli edifici della base che il catasto non ha restano. Ogni edificio in uscita ha id, altezza, piani, gronda, colmo, tetto, fonte_altezza, fonte (catasto o base), epoca, uso.
 """
-import argparse, collections, csv, gzip, json, lzma, math, multiprocessing, os, time
+import argparse, collections, csv, ctypes, gzip, json, lzma, math, multiprocessing, os, resource, time
 import cv2, numpy as np, shapely
 from shapely import STRtree
 from pyproj import Transformer
@@ -54,6 +54,23 @@ def leggi_base(tessere, piu, zone):
             m = 40075016.7 * math.cos(math.radians(float(lat(y + .5)))) / N
             for h, p, r, *b in l: c = np.array(r, dtype=float).reshape(-1, 2) / 10; P.append({"altezza": h, "piani": p, "fonte_altezza": "regione"}); G.append(shapely.Polygon(np.column_stack((lon(x + .5 + c[:, 0] / m), lat(y + .5 - c[:, 1] / m)))))
     return P, shapely.make_valid(piano(np.array(G, dtype=object)))
+
+def libera():
+    """ridà al sistema la memoria delle sagome che non servono più: in Lombardia, 6,6 milioni tra case ed edifici, altrimenti non basta"""
+    try: ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError): pass
+
+class Scrittore:
+    """gli edifici finiti vanno nel file a mano a mano, mai tutti insieme in memoria"""
+    def __init__(s, file, torna): s.f = file; s.torna = torna; s.l = []; s.n = 0; s.k = collections.Counter()
+    def append(s, v):
+        s.l.append(v); s.n += 1; s.k[v[1]["fonte"], v[1]["fonte_altezza"]] += 1
+        if len(s.l) >= 20000: s.scarica()
+    def scarica(s):
+        if not s.l: return
+        G = shapely.transform(np.array([shapely.simplify(q, .15) for q, _ in s.l], dtype=object), lambda c: np.round(np.column_stack(s.torna.transform(c[:, 0], c[:, 1])), 7))
+        for q, (_, e) in zip(shapely.to_geojson(G), s.l): s.f.write('{"type":"Feature","properties":' + json.dumps({k: v for k, v in e.items() if v is not None}, separators=(",", ":"), ensure_ascii=False) + ',"geometry":' + q + "}\n")
+        s.l = []
 
 class Rilievo:
     """i riquadri LiDAR: altezza degli edifici sul terreno, 1 m"""
@@ -147,7 +164,7 @@ def raddrizza(g, fogli, base, rilievo, dice=print):
     ck = np.array(K, dtype=float); from scipy.spatial import cKDTree; tk = cKDTree(ck); dk = np.array([D[pezzi[k][0]] for k in K]); vk = np.array([max(.02, voto[pezzi[k][0]]) ** 3 for k in K])
     for k, vic in zip(K, tk.query_ball_point(ck, 2.3)):
         w = vk[vic] / (1 + np.hypot(*(ck[vic] - k).T)); D[pezzi[k]] = (dk[vic] * w[:, None]).sum(0) / w.sum()
-    S += D; dice(f"case al loro posto in {time.time() - t0:.0f} s"); return np.array([shapely.affinity.translate(q, *d) for q, d in zip(p, D)], dtype=object), S, F
+    S += D; dice(f"case al loro posto in {time.time() - t0:.0f} s"); _q = None; return np.array([shapely.affinity.translate(q, *d) for q, d in zip(p, D)], dtype=object)
 
 def altezze(g, rilievo, base, P, blocco=500):
     """mediana, gronda e colmo dal LiDAR sulla sagoma di ogni casa; se manca, le misure o la stima dell'edificio della base che ci sta sotto"""
@@ -161,7 +178,7 @@ def altezze(g, rilievo, base, P, blocco=500):
         for q, v in zip(np.split(e, t), np.split(h, t)):
             i = l[q[0] - 1]; alti = v[v > 1.8]; quota[i] = len(alti) / len(v)
             if len(v) >= 4 and quota[i] >= .5: M[i] = np.percentile(alti, (50, 25, 90))
-    i, k = STRtree(base).query(g, predicate="intersects"); a = shapely.area(shapely.intersection(g[i], base[k])); sotto = np.full(n, -1); o = np.argsort(a); sotto[i[o]] = k[o]; tot = np.bincount(i, a, n); return M, quota, sotto, tot / np.maximum(shapely.area(g), .1)
+    i, k = STRtree(base).query(g, predicate="intersects"); a = np.concatenate([shapely.area(shapely.intersection(g[i[j:j + 100000]], base[k[j:j + 100000]])) for j in range(0, max(len(i), 1), 100000)]); sotto = np.full(n, -1); o = np.argsort(a); sotto[i[o]] = k[o]; tot = np.bincount(i, a, n); return M, quota, sotto, tot / np.maximum(shapely.area(g), .1)
 
 def togli(g, case, dentro=None):
     """g meno le case, su una griglia di 1 cm: i contorni del catasto a volte si incrociano di un millimetro e il conto esatto non riesce"""
@@ -173,9 +190,9 @@ def togli(g, case, dentro=None):
         except shapely.errors.GEOSException: pass
     return None  # uno su un milione: l'edificio del catasto basta
 
-def unisci(p, M, quota, sotto, base, P, zone=None):
+def unisci(p, M, sotto, base, P, esce):
     """le case del catasto e, dove il catasto non ha niente, gli edifici o i pezzi di edificio della base"""
-    p = np.array([q if q.geom_type == "Polygon" else max((v for v in getattr(q, "geoms", []) if v.geom_type == "Polygon"), key=lambda v: v.area, default=None) for q in p], dtype=object); vive = np.array([q is not None for q in p]); T = STRtree(p); esce = []
+    p = np.array([q if q.geom_type == "Polygon" else max((v for v in getattr(q, "geoms", []) if v.geom_type == "Polygon"), key=lambda v: v.area, default=None) for q in p], dtype=object); vive = np.array([q is not None for q in p]); T = STRtree(p)
     c = shapely.get_coordinates(shapely.centroid(np.where(vive, p, shapely.Point(0, 0)))); mis = np.flatnonzero(~np.isnan(M[:, 0]))
     from scipy.spatial import cKDTree
     tk = cKDTree(c[mis]) if len(mis) else None; f = lambda v: None if v is None or np.isnan(v) else round(float(v), 1)
@@ -211,21 +228,21 @@ def unisci(p, M, quota, sotto, base, P, zone=None):
             l = [q for q in getattr(r, "geoms", [r]) if q.geom_type == "Polygon" and q.area > 25]
         else: l = [q for q in getattr(g, "geoms", [g]) if q.geom_type == "Polygon" and q.area > 5]
         resti += l; di += [j] * len(l)
-    return esce, resti, di, scrivi, falde
+    return resti, di, scrivi, falde
 
 def fai(a):
-    t0 = time.time(); dice = lambda *x: print(*x, f"({time.time() - t0:.0f} s)", flush=True); g, z = leggi_catasto(a.fabbricati); dice(len(g), "case del catasto"); P, b = leggi_base(a.base, a.piu, z if a.solo_letti else None); dice(len(b), "edifici della base"); R = Rilievo(a.lidar)
-    d = json.load(gzip.open(a.fogli)); fo = shapely.make_valid(piano(np.array([shapely.geometry.shape(f["geometry"]) for f in d["features"]], dtype=object))); p, S, F = raddrizza(g, fo, b, R, dice); M, q, s, cop = altezze(p, R, b, P); dice("altezze"); esce, resti, di, scrivi, falde = unisci(p, M, q, s, b, P)
-    resti = np.array(resti, dtype=object); Mr = altezze(resti, R, resti, P)[0] if len(resti) else []; c = shapely.get_coordinates(shapely.centroid(resti)) if len(resti) else []
-    for r, j, m, (x, y) in zip(resti, di, Mr, c):
-        e = P[j]; n = f"b{x:.0f}_{y:.0f}"
-        if not np.isnan(m[0]): scrivi(r, *m, falde(m[1], m[2]), "lidar_regione", "base", e, n)
-        elif e.get("mediana"): scrivi(r, e["mediana"], e.get("gronda"), e.get("colmo"), e.get("tetto") or None, e.get("fonte_misura") or "ministero", "base", e, n)
-        else: scrivi(r, e.get("altezza") or 3, None, None, None, e.get("fonte_altezza") or "stima", "base", e, n)
-    G = shapely.transform(np.array([shapely.simplify(q, .15) for q, _ in esce], dtype=object), lambda c: np.round(np.column_stack(torna.transform(c[:, 0], c[:, 1])), 7))
+    t0 = time.time(); dice = lambda *x: print(*x, f"({time.time() - t0:.0f} s, memoria massima {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2 ** 20:.1f} GB)", flush=True); g, z = leggi_catasto(a.fabbricati); dice(len(g), "case del catasto"); P, b = leggi_base(a.base, a.piu, z if a.solo_letti else None); del z; libera(); dice(len(b), "edifici della base"); R = Rilievo(a.lidar)
+    d = json.load(gzip.open(a.fogli)); fo = shapely.make_valid(piano(np.array([shapely.geometry.shape(f["geometry"]) for f in d["features"]], dtype=object))); del d; p = raddrizza(g, fo, b, R, dice); del g, fo; libera(); M, _, s, _ = altezze(p, R, b, P); libera(); dice("altezze")
     with gzip.open(a.uscita, "wt", compresslevel=4) as f:
-        for q, (_, e) in zip(shapely.to_geojson(G), esce): f.write('{"type":"Feature","properties":' + json.dumps({k: v for k, v in e.items() if v is not None}, separators=(",", ":"), ensure_ascii=False) + ',"geometry":' + q + "}\n")
-    k = collections.Counter((e["fonte"], e["fonte_altezza"]) for _, e in esce); dice(len(esce), "edifici:", dict(k.most_common()))
+        esce = Scrittore(f, torna); resti, di, scrivi, falde = unisci(p, M, s, b, P, esce); del p, b, M, s; libera(); dice("case e base unite")
+        resti = np.array(resti, dtype=object); Mr = altezze(resti, R, resti, P)[0] if len(resti) else []; c = shapely.get_coordinates(shapely.centroid(resti)) if len(resti) else []
+        for r, j, m, (x, y) in zip(resti, di, Mr, c):
+            e = P[j]; n = f"b{x:.0f}_{y:.0f}"
+            if not np.isnan(m[0]): scrivi(r, *m, falde(m[1], m[2]), "lidar_regione", "base", e, n)
+            elif e.get("mediana"): scrivi(r, e["mediana"], e.get("gronda"), e.get("colmo"), e.get("tetto") or None, e.get("fonte_misura") or "ministero", "base", e, n)
+            else: scrivi(r, e.get("altezza") or 3, None, None, None, e.get("fonte_altezza") or "stima", "base", e, n)
+        esce.scarica()
+    dice(esce.n, "edifici:", dict(esce.k.most_common()))
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); p.add_argument("fabbricati", nargs="+"); p.add_argument("--base", required=True); p.add_argument("--piu"); p.add_argument("--lidar"); p.add_argument("--fogli", required=True); p.add_argument("--uscita", required=True); p.add_argument("--solo-letti", action="store_true"); fai(p.parse_args())

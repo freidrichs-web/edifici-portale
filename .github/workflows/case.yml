@@ -71,10 +71,15 @@ jobs:
           ls -la . fab
       - name: Raddrizza
         run: |
+          # memoria di riserva su disco per le regioni più grandi
+          sudo fallocate -l 8G /riserva && sudo chmod 600 /riserva && sudo mkswap -q /riserva && sudo swapon /riserva || true
+          free -g; df -h /
           a=""; [ -f "dati/edifici_in_piu/$b.json.gz" ] && a="$a --piu dati/edifici_in_piu/$b.json.gz"; [ -f lidar/elenco.csv ] && a="$a --lidar lidar"
           python3 -u case.py fab/* --base "$b.pmtiles" --fogli fogli.geojson.gz $a --uscita case.geojsons.gz
       - name: Tessere
         run: |
+          sudo swapoff /riserva && sudo rm -f /riserva || true
+          rm -rf fab lidar
           gzip -dc case.geojsons.gz > case.geojsons
           tippecanoe -o "case_$b.pmtiles" -l edifici -n "Case $b" -A "Agenzia delle Entrate (CC BY 4.0); JRC DBSM R2025 (CC BY 4.0); OpenStreetMap (ODbL); rilievi LiDAR regionali e del Ministero dell'Ambiente (CC BY 4.0)" -Z13 -z15 -B13 --no-feature-limit --no-tile-size-limit --force -P case.geojsons
           ls -la case*
